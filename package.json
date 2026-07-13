@@ -1,0 +1,30 @@
+{
+  "name": "taro-code-inspector",
+  "version": "0.1.0",
+  "description": "Taro 小程序源码定位插件:为每个 JSX 元素注入 data-insp-path=\"文件:行:列:元素名\",微信开发者工具 WXML 面板可见(code-inspector 思路的 Taro 小程序移植)",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "babel-plugin.js",
+    "runtime.js",
+    "runtime-config.js"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/youmengme/taro-code-inspector.git"
+  },
+  "keywords": [
+    "taro",
+    "code-inspector",
+    "weapp",
+    "miniprogram",
+    "debug",
+    "devtools",
+    "source-locator"
+  ],
+  "author": "youmengme",
+  "license": "MIT",
+  "peerDependencies": {
+    "@tarojs/shared": ">=3.4.0 <4"
+  }
+}
