@@ -107,7 +107,7 @@ index.js
 └─ runtimePath 注入 runtime.js
 
 components.js
-└─ 从当前 @tarojs/shared.internalComponents 派生固定补丁表
+└─ 发布时固定的 Taro 3.6.29 + weapp 不可变组件 manifest
 
 babel-plugin.js
 └─ 给补丁表中的 JSXIdentifier 注入 dataInspect
@@ -120,42 +120,53 @@ runtime.js
 
 ## `components.js`
 
-`@tarojs/shared` 导出当前 Taro 版本的 `internalComponents`。组件表从该对象派生，不手工复制一份容易过期的名单：
+组件 manifest 必须是发布时确定、不可变的字面量，**不能**在模块加载时从 `internalComponents` 动态派生。`internalComponents` 会被各平台 runtime 的 `mergeInternalComponents()` 原地修改；Node 编译端和小程序 runtime 的加载时机不同，动态取 keys 会得到不同快照并造成 alias 错位。
+
+Taro 3.6.29 微信端完整来源由两部分组成：
+
+1. `@tarojs/shared.internalComponents` 的基础组件；
+2. `@tarojs/plugin-platform-weapp/dist/runtime.js` 中追加的微信平台组件。
+
+发布时固定 manifest：
 
 ```js
-const { internalComponents } = require('@tarojs/shared')
+const COMPONENT_NAMES = Object.freeze([
+  // Taro 3.6.29 基础物理组件
+  'View', 'Icon', 'Progress', 'RichText', 'Text', 'Button',
+  'Checkbox', 'CheckboxGroup', 'Form', 'Input', 'Label', 'Picker',
+  'PickerView', 'PickerViewColumn', 'Radio', 'RadioGroup', 'Slider',
+  'Switch', 'CoverImage', 'Textarea', 'CoverView', 'MovableArea',
+  'MovableView', 'ScrollView', 'Swiper', 'SwiperItem', 'Navigator',
+  'Audio', 'Camera', 'Image', 'LivePlayer', 'Video', 'Canvas', 'Ad',
+  'WebView', 'Map',
 
-const EXCLUDED_COMPONENTS = new Set([
-  'Block',
-  'Slot',
-  'SlotView',
-  'NativeSlot',
-  'Script',
+  // @tarojs/plugin-platform-weapp 3.6.29 追加的物理组件
+  'StickySection', 'GridView', 'GridBuilder', 'ListView', 'ListBuilder',
+  'StickyHeader', 'Editor', 'MatchMedia', 'FunctionalPageNavigator',
+  'LivePusher', 'OfficialAccount', 'OpenData', 'NavigationBar',
+  'PageMeta', 'VoipRoom', 'AdCustom', 'PageContainer', 'ShareElement',
+  'KeyboardAccessory', 'RootPortal', 'ChannelLive', 'ChannelVideo',
+  'Snapshot', 'Span', 'OpenContainer', 'DraggableSheet',
+  'NestedScrollHeader', 'NestedScrollBody',
 ])
-
-const COMPONENT_NAMES = Object.keys(internalComponents)
-  .filter((name) => !EXCLUDED_COMPONENTS.has(name))
-
-const components = COMPONENT_NAMES.reduce((result, name) => {
-  result[name] = {
-    'data-inspect': '',
-  }
-  return result
-}, {})
-
-module.exports = {
-  COMPONENT_NAMES,
-  components,
-}
 ```
 
-Taro 3.6.29 预期包含 View、Text、Image、Button、ScrollView、Swiper 等普通物理组件；排除：
+明确排除特殊逻辑节点：
 
-- `Block`：逻辑节点，不产生普通物理属性；
-- `Slot`、`SlotView`、`NativeSlot`：Taro 模板有特殊处理，不适用普通属性枚举；
-- `Script`：脚本节点，不是普通可定位视图节点。
+```text
+Block / Slot / SlotView / NativeSlot / Script
+```
 
-编译端与运行端各自加载该模块时会使用各自依赖图中的 `@tarojs/shared`，但派生规则和补丁键集合相同。npm peerDependency 必须保证最终构建只解析到与 Taro runtime 匹配的一份 shared。
+三端（Node 插件入口、Babel、Inspector runtime）都只从该字面量数组构造补丁，不读取可变 `internalComponents` 的 keys。
+
+```js
+const components = Object.freeze(COMPONENT_NAMES.reduce((result, name) => {
+  result[name] = Object.freeze({ 'data-inspect': '' })
+  return result
+}, {}))
+```
+
+该 manifest 只承诺 Taro 3.6.29 + weapp。升级 Taro 时必须从目标版本源码重新核对基础和平台扩展组件清单。
 
 ## `index.js`
 
@@ -288,13 +299,11 @@ plugins: [
 
 ```json
 {
-  "@tarojs/shared": ">=3.6.0 <3.7.0"
+  "@tarojs/shared": "3.6.29"
 }
 ```
 
-原因：Taro runtime 需要与自身兼容的 shared，过宽范围可能解析出不兼容版本或重复实例。
-
-后续支持 Taro 4 必须单独建立版本矩阵后再放宽 peer 范围。
+原因：首个稳定版本只承诺经过源码核对和集成验证的 Taro 3.6.29；组件 manifest 与平台 runtime 内部实现绑定。后续支持其他 Taro 版本必须建立对应版本矩阵、重新核对 manifest 后再放宽 peer 范围。
 
 ## 同一 `@tarojs/shared` 实例要求
 
@@ -328,7 +337,10 @@ pnpm/yarn 项目若解析出两份 shared，构建应视为不受支持，并在
 - 组件表全部映射为 `'data-inspect': ''`；
 - View/Text/Image/Button/ScrollView/Swiper 存在；
 - Block/Slot/SlotView/NativeSlot/Script 不存在；
-- `COMPONENT_NAMES` 与 `components` keys 完全一致。
+- `COMPONENT_NAMES` 与 `components` keys 完全一致；
+- manifest 是固定字面量且不会随 `internalComponents` 后续 mutation 变化；
+- 编译端与 runtime 端完整补丁 keyset 和完整 alias map 一致；
+- 除 Image 外，Editor、PageContainer 等微信扩展组件的原属性 alias/value 不错位。
 
 #### Babel
 
@@ -354,7 +366,9 @@ pnpm/yarn 项目若解析出两份 shared，构建应视为不受支持，并在
 
 ### development 集成构建
 
-断言：
+宿主源码/config 先断言旧 Babel 注册、`insp-path-entry`、`src/utils/inspPath.ts`、旧插件目录引用均已删除。
+
+构建产物断言：
 
 1. JS 产物存在 `dataInspect`；
 2. base.wxml 存在 `data-inspect="{{i.pN}}"` 或等价直接 alias 绑定，不存在 `i.dataInspect` fallback；
@@ -396,13 +410,12 @@ pnpm/yarn 项目若解析出两份 shared，构建应视为不受支持，并在
 
 ### npm 包测试
 
-运行：
+分两步执行：
 
-```bash
-npm pack --dry-run
-```
+1. `npm pack --dry-run --json` 只检查发布文件清单；
+2. `npm pack --json` 生成实际 tarball，将其安装到一个已预装精确版本 `@tarojs/shared@3.6.29` 的干净 fixture，再从 fixture 执行 `require('taro-code-inspector')` 并实际调用插件入口。
 
-断言 tarball：
+断言 tarball/fixture：
 
 - 包含 `index.js`、`babel-plugin.js`、`runtime.js`、`components.js`；
 - 不包含 `runtime-config.js`；
@@ -418,7 +431,7 @@ README 只宣传：
 - 内部通过普通 prop `dataInspect` 中转；
 - 默认 development + weapp 生效；
 - 编译端/运行端属性表必须同步；
-- 当前支持 Taro 3.6.x React/webpack5 微信小程序。
+- 当前仅承诺 Taro 3.6.29 + React 18 + webpack5 微信小程序。
 
 删除：
 
