@@ -2,54 +2,51 @@
 
 ## 背景
 
-当前 `taro-code-inspector` v0.1.0 使用真正的 `data-*` JSX prop 传递源码位置：
+当前 `taro-code-inspector` v0.1.0 给 JSX 注入真正的 `data-*` prop：
 
 ```tsx
 <View data-insp-path="src/pages/index.tsx:12:5:View" />
 ```
 
-Taro 小程序运行时的 `hydrate()` 会跳过所有以 `data-` 开头的 props，因此现有实现必须额外注入运行时代码：
+Taro 小程序运行时的 `hydrate()` 会过滤所有以 `data-` 开头的 props，因此当前版本还需要：
 
-- `modifyHydrateData` 把被过滤的值补回渲染数据；
-- 遇到 `pure-view` 时升级为 `static-view`，使精简模板渲染枚举属性。
+- `modifyHydrateData` 补回属性值；
+- `pure-view -> static-view` 使纯容器 View 渲染枚举属性。
 
-参考 `zev-zhao/taro-code-inspector` 的实现，可以通过“普通 JSX prop 传值，WXML 模板再输出为 `data-*` 属性”的方式避开上述两项补丁。
+参考 `zev-zhao/taro-code-inspector` 的普通 prop 中转思路，本次改为 JSX 内部传递 `dataInspect`，WXML 模板输出 `data-inspect`，从而删除上述两个运行时补丁。
 
-本次只保留“微信开发者工具 WXML 面板显示源码位置”的能力，不实现事件 dataset 读取、本地服务、长按、hover、点击打开 IDE等能力。
+本插件只提供微信开发者工具 WXML 面板源码定位，不实现事件交互或 IDE 打开能力。
 
 ## 目标
 
-1. Babel 给受支持的 Taro JSX 元素注入普通 prop `dataInspect`。
-2. 小程序 WXML 中输出 `data-inspect="源码路径"`。
-3. 微信开发者工具 WXML 面板可直接查看源码位置。
-4. 删除 `modifyHydrateData` 和 `pure-view -> static-view` 运行时补丁。
-5. 保留编译端与运行端组件属性表同步，避免 Taro 属性 alias 错位。
-6. 默认仅 development 生效，production 构建零残留。
-7. 用户只需在 Taro config 中注册一个插件。
+1. Babel 给 Taro 内置 JSX 元素注入普通 prop `dataInspect`。
+2. 微信小程序 WXML 输出 `data-inspect="源码路径"`。
+3. WXML 面板可直接查看源码文件、行、列、元素名。
+4. 删除 `modifyHydrateData` 和 pure-view 升级逻辑。
+5. 编译端和运行端使用同一组件属性表，避免 Taro alias 错位。
+6. 用户只需在 Taro config 中注册一个插件。
+7. 默认 development + weapp 生效；默认 production 构建零残留。
 
 ## 非目标
 
-本次明确不实现：
+本次不实现：
 
-- 事件回调中的 `e.currentTarget.dataset.inspect`；
+- `e.currentTarget.dataset.inspect`；
 - 本地 HTTP 服务；
-- 长按、点击或快捷键打开 IDE；
-- hover 高亮；
-- `launch-ide` 或编辑器探测；
-- Vue SFC 模板转换；
-- H5 DOM 属性输出；
-- 自定义属性名；
-- 动态扩展模板组件表。
+- 长按、点击、快捷键或 hover；
+- `launch-ide`；
+- Vue SFC；
+- H5/RN；
+- 动态属性名；
+- 用户自定义模板组件表。
 
 ### 为什么不承诺事件 dataset
 
-Taro 只有在虚拟 Element 调用 `setAttribute('data-*', value)` 时才会写入 `element.dataset`。本方案的 JSX 中间 prop 是普通属性 `dataInspect`，不会写入虚拟 dataset。虽然最终 WXML 存在 `data-inspect`，TaroEvent 构造过程中仍会用虚拟 Element 的 dataset 覆盖原生事件 dataset，因此不能保证在 React 事件回调中读取到 `dataset.inspect`。
+普通 prop `dataInspect` 不会写入 Taro 虚拟 Element 的 `dataset`。虽然最终 WXML 存在 `data-inspect`，TaroEvent 仍会用虚拟 Element 的 dataset 覆盖原生事件 dataset，所以 React 事件回调不保证能取得 `dataset.inspect`。
 
-本插件的目标是开发者工具 WXML 面板源码定位，不依赖事件读取。
+本插件只以 WXML 面板显示为成功标准。
 
-## 方案
-
-采用固定的数据链路：
+## 数据链路
 
 ```text
 JSX 普通 prop: dataInspect
@@ -58,95 +55,92 @@ Taro hydrate 普通属性数据
         ↓
 运行端 alias: dataInspect -> pN
         ↓
-WXML 属性: data-inspect="{{i.pN}}"
+WXML: data-inspect="{{i.pN}}"
 ```
 
-Babel 输出示例：
+Babel 输出：
 
 ```tsx
 <View dataInspect="src/pages/index.tsx:12:5:View" />
 ```
 
-组件属性映射：
+组件属性补丁：
 
 ```js
 {
   View: {
-    'data-inspect': 'i.dataInspect',
+    'data-inspect': '',
   },
 }
 ```
 
-`i.dataInspect` 是模板属性声明中的默认表达式。Taro 会根据组件属性表生成 alias，实际压缩后的 WXML 通常读取 `i.pN`，不能依赖最终产物保留 `i.dataInspect` 字面量。
+这里必须使用 **JavaScript 空字符串 `''`**，不能使用字符串 `"''"`，也不使用 `i.dataInspect` fallback。Taro 会为 `data-inspect` 生成 `dataInspect -> pN` alias，并生成直接读取 `i.pN` 的模板绑定。
 
-## 为什么不再需要 hydrate 和 pure-view 补丁
+不保留 fallback 的原因：若运行端遗漏 `mergeInternalComponents`，`i.dataInspect` fallback 可能让 `data-inspect` 看似有值，但其他既有属性已整体错位，掩盖 Image `src` 失效等严重问题。
+
+## 为什么不需要 hydrate 和 pure-view 补丁
 
 ### hydrate
 
-Taro 的过滤条件是 prop 名以 `data-` 开头：
+Taro 只过滤真正以 `data-` 开头的 prop：
 
 ```text
-data-inspect  -> 被过滤
-dataInspect   -> 普通属性，不被过滤
+data-inspect -> 被过滤
+dataInspect  -> 普通属性，不被过滤
 ```
 
-因此 `dataInspect` 会正常进入 hydrate 数据，无需 `modifyHydrateData`。
+因此 `dataInspect` 正常进入 hydrate 数据，无需 `modifyHydrateData`。
 
 ### pure-view
 
-Taro 判断 View 是否具有提取属性时，只排除 `class`、`style`、`id` 和真正的 `data-*` props。`dataInspect` 是普通属性，会让 `isHasExtractProp()` 返回 true，因此该 View 不会进入只渲染 class/style/id/data-sid 的 `pure-view` 模板。
+Taro 的 `isHasExtractProp()` 只排除 class/style/id 和真正的 `data-*` props。`dataInspect` 是普通属性，因此 View 会被识别为具有提取属性，不进入只渲染精简字段的 `pure-view`。
 
-本方案不需要注入 `onLongPress` 来间接阻止 pure-view，也不会改变业务事件冒泡行为。
+本方案不注入空事件，也不改变业务事件冒泡行为。
 
 ## 架构
 
-插件由四个静态模块组成：
-
 ```text
 index.js
-├─ development 环境门禁
+├─ development + weapp 门禁
 ├─ 注册 Babel 插件
 ├─ template.mergeComponents
-└─ platform.runtimePath 注入 runtime.js
+└─ runtimePath 注入 runtime.js
 
 components.js
-└─ 单一事实源：受支持组件名 + data-inspect → i.dataInspect 映射
+└─ 从当前 @tarojs/shared.internalComponents 派生固定补丁表
 
 babel-plugin.js
-└─ 给受支持的 JSXOpeningElement 注入 dataInspect
+└─ 给补丁表中的 JSXIdentifier 注入 dataInspect
 
 runtime.js
 └─ mergeInternalComponents(components)
 ```
 
-不再构建期写入 `runtime-config.js`。编译端、Babel 端和运行端直接引用同一个静态 `components.js`，避免：
+删除 `runtime-config.js`。编译端、Babel 端和 runtime 直接引用同一个 `components.js` 源码模块，不再构建期修改安装包目录，避免只读 node_modules、并行构建和配置覆盖问题。
 
-- 修改安装包目录；
-- 只读 node_modules 写入失败；
-- 并行构建互相覆盖配置；
-- 编译端和运行端组件表不一致。
+## `components.js`
 
-因为属性名和组件表固定，本期不需要动态生成配置文件。
-
-## 模块职责
-
-### `components.js`
-
-使用 CommonJS 导出，供 Node 端插件入口、Babel 插件和 webpack runtime 同时消费：
+`@tarojs/shared` 导出当前 Taro 版本的 `internalComponents`。组件表从该对象派生，不手工复制一份容易过期的名单：
 
 ```js
-const COMPONENT_NAMES = [
-  'View',
-  'Text',
-  'Image',
-  // 其余 Taro 内置组件
-]
+const { internalComponents } = require('@tarojs/shared')
 
-const components = COMPONENT_NAMES.reduce((map, name) => {
-  map[name] = {
-    'data-inspect': 'i.dataInspect',
+const EXCLUDED_COMPONENTS = new Set([
+  'Block',
+  'Slot',
+  'SlotView',
+  'NativeSlot',
+  'Script',
+])
+
+const COMPONENT_NAMES = Object.keys(internalComponents)
+  .filter((name) => !EXCLUDED_COMPONENTS.has(name))
+
+const components = COMPONENT_NAMES.reduce((result, name) => {
+  result[name] = {
+    'data-inspect': '',
   }
-  return map
+  return result
 }, {})
 
 module.exports = {
@@ -155,71 +149,99 @@ module.exports = {
 }
 ```
 
-组件名单参考 Taro 内置组件及已调研项目的完整名单。使用静态白名单的原因：
+Taro 3.6.29 预期包含 View、Text、Image、Button、ScrollView、Swiper 等普通物理组件；排除：
 
-- 最终只有 Taro 内置组件对应基础 WXML 模板；
-- 自定义 React 组件自身不会直接成为 WXML 节点；
-- 自定义组件内部的 View/Text 等原生组件会分别被注入；
-- 避免给全部业务组件添加无意义的未知 prop。
+- `Block`：逻辑节点，不产生普通物理属性；
+- `Slot`、`SlotView`、`NativeSlot`：Taro 模板有特殊处理，不适用普通属性枚举；
+- `Script`：脚本节点，不是普通可定位视图节点。
 
-已使用别名导入的组件（例如 `View as TaroView`）本期不识别，作为已知限制记录。
+编译端与运行端各自加载该模块时会使用各自依赖图中的 `@tarojs/shared`，但派生规则和补丁键集合相同。npm peerDependency 必须保证最终构建只解析到与 Taro runtime 匹配的一份 shared。
 
-### `index.js`
+## `index.js`
 
-职责：
+### 门禁
 
-1. 统一环境门禁：
-   - `options.enable` 为 boolean 时优先使用；
-   - 否则默认 `NODE_ENV === 'development'`。
-2. 通过 `modifyWebpackChain` 给 script rule 的 `babelLoader` 追加 Babel 插件。
-3. 在 `onSetupClose` 中调用：
+默认只在以下条件同时成立时启用：
+
+```text
+NODE_ENV === development
+TARO_ENV === weapp
+```
+
+`options.enable` 只覆盖环境开关，不覆盖平台限制：即使 `enable: true`，非 weapp 平台仍不注册 Babel、模板和 runtime。
+
+默认行为矩阵：
+
+| NODE_ENV | TARO_ENV | enable | 生效 |
+| --- | --- | --- | --- |
+| development | weapp | undefined | 是 |
+| development | weapp | false | 否 |
+| production | weapp | undefined | 否 |
+| production | weapp | true | 是（用户主动覆盖） |
+| 任意 | h5/rn/其他 | 任意 | 否 |
+
+“production 零残留”指默认配置；显式 `enable: true` 属于用户主动覆盖。
+
+### Babel 接线
+
+通过 `modifyWebpackChain` 给 script rule 的 `babelLoader` 追加 `babel-plugin.js`。只有通过 development + weapp 门禁后才注册该 hook。
+
+### 模板和 runtime 接线
+
+在 `onSetupClose` 中：
 
 ```js
 platform.template.mergeComponents(ctx, components)
 ```
 
-4. 通过 `platform.runtimePath` 注入 `runtime.js`。
-5. H5/RN 等无 `platform.template` 的平台跳过模板和 runtime 接线。
+并把 `runtime.js` 加入 `platform.runtimePath`。
 
 不再包含：
 
 - `attrName`；
-- `components` 动态配置；
+- 动态 `components`；
+- `skipElements`；
 - `runtime-config.js` 写入；
-- 本地服务或端口逻辑。
+- 服务、端口或 IDE 逻辑。
 
-### `babel-plugin.js`
+## `babel-plugin.js`
 
-职责：
+Babel 插件引用 `COMPONENT_NAMES`，仅按 JSX 标签文本匹配简单 `JSXIdentifier`：
 
-- 访问 `JSXOpeningElement`；
-- 仅处理 `COMPONENT_NAMES` 中的简单 `JSXIdentifier`；
-- 跳过 Fragment、Block、member expression、别名组件和自定义组件；
+- 白名单标签注入 `dataInspect`；
 - 已有 `dataInspect` 时不覆盖；
-- 跳过 `node_modules`；
-- 注入：
+- JSXMemberExpression、自定义名称、别名名称不处理；
+- 跳过 node_modules。
+
+已知限制：如果业务定义了与 Taro 组件同名的自定义组件，例如：
+
+```tsx
+import View from './CustomView'
+<View />
+```
+
+它会因为标签文本同名而被注入。本期不做 scope binding/import source 分析，README 必须明确该限制。
+
+路径生成：
+
+```js
+const cwd = state.file.opts.cwd || process.cwd()
+const relativePath = path.relative(cwd, filename).split(path.sep).join('/')
+```
+
+格式：
 
 ```text
-dataInspect="相对路径:行:列:元素名"
+相对路径:1-based 行:1-based 列:元素名
 ```
 
-路径使用：
+列号使用 `node.loc.start.column + 1`。
 
-```js
-path.relative(state.cwd || process.cwd(), filename)
-```
+已有属性策略：只要存在 `dataInspect`，无论值为空字符串、表达式还是 undefined，均不覆盖，尊重用户显式声明。测试和 README 不承诺所有模板节点都有非空值，只保证 Babel 成功注入的目标节点值非空。
 
-列号使用：
+## `runtime.js`
 
-```js
-node.loc.start.column + 1
-```
-
-保留 `skipElements` 选项没有实际必要，因为白名单已经限定为 Taro 内置组件，因此本期一并删除，缩小配置面。
-
-### `runtime.js`
-
-运行时代码只负责：
+只执行：
 
 ```js
 const { mergeInternalComponents } = require('@tarojs/shared')
@@ -228,22 +250,19 @@ const { components } = require('./components')
 mergeInternalComponents(components)
 ```
 
-必须保留该调用。Taro 编译端和运行端会分别基于组件属性表计算 `p0/p1/p2...` alias；只在编译端调用 `mergeComponents` 会造成属性键整体错位，可能表现为 Image `src` 失效、页面错乱或卡顿。
-
 删除：
 
-```text
-mergeReconciler
-modifyHydrateData
-pure-view -> static-view
-attrName
-dataKey
-runtime-config.js
-```
+- `mergeReconciler`；
+- `modifyHydrateData`；
+- pure-view 升级；
+- `attrName` / `dataKey`；
+- `runtime-config.js`。
+
+`mergeInternalComponents` 必须保留。编译端和运行端分别计算 `p0/p1...` alias，只做 `mergeComponents` 会造成相关组件所有属性整体错位，表现为 Image `src` 失效、页面错乱或卡顿。
 
 ## 配置接口
 
-最终只保留：
+只保留：
 
 ```ts
 interface Options {
@@ -251,7 +270,7 @@ interface Options {
 }
 ```
 
-使用方式：
+使用：
 
 ```js
 plugins: [
@@ -259,138 +278,163 @@ plugins: [
 ]
 ```
 
-或显式启用/禁用：
+## package.json 变更
 
-```js
-plugins: [
-  ['taro-code-inspector', { enable: true }],
-]
+1. `files`：
+   - 增加 `components.js`；
+   - 删除 `runtime-config.js`。
+2. package description、keywords 和 README 统一改为 `data-inspect`。
+3. peerDependency 收窄至当前验证范围：
+
+```json
+{
+  "@tarojs/shared": ">=3.6.0 <3.7.0"
+}
 ```
 
-## 生产环境行为
+原因：Taro runtime 需要与自身兼容的 shared，过宽范围可能解析出不兼容版本或重复实例。
 
-当插件未启用时，所有接线都跳过：
+后续支持 Taro 4 必须单独建立版本矩阵后再放宽 peer 范围。
 
-- 不修改 babel-loader；
-- 不执行 `mergeComponents`；
-- 不注入 runtimePath；
-- 不修改 base.wxml；
-- 不增加源码路径字符串。
+## 同一 `@tarojs/shared` 实例要求
 
-production 构建必须满足：
+运行端 `mergeInternalComponents()` 必须修改 Taro hydrate 使用的同一 shared 实例。集成测试通过 webpack stats/module identifier 断言：
 
-```text
-JS 中 dataInspect 命中数 = 0
-base.wxml 中 data-inspect 命中数 = 0
-Inspector 专属 runtime 模块不存在于依赖图
-```
+- Inspector runtime 的 `@tarojs/shared`；
+- `@tarojs/runtime` 依赖的 `@tarojs/shared`；
 
-不能使用通用的 `mergeInternalComponents` 字符串是否存在作为断言，因为宿主项目的 `@tarojs/plugin-inject` runtime 也会合法调用该函数。测试必须通过 inspector 专属模块路径、模块 ID 或唯一标记判断是否注入。
+最终解析到同一模块标识/文件路径。
 
-## 宿主项目迁移要求
+pnpm/yarn 项目若解析出两份 shared，构建应视为不受支持，并在 README 中提供排查方式。
 
-将当前项目切换到新版插件时，必须删除旧方案的全部接线，避免新旧属性同时存在或 production 残留：
+## 宿主项目迁移
 
-1. Babel 配置中的旧 `data-insp-path` 插件；
-2. `@tarojs/plugin-inject` 组件映射中的旧 `data-insp-path`；
-3. webpack EntryPlugin 注入的旧 runtime；
-4. `src/utils/inspPath.ts` 或等价 `modifyHydrateData` 文件；
+切换新版时删除旧方案的全部接线：
+
+1. Babel 中旧 `data-insp-path` 插件；
+2. `@tarojs/plugin-inject` 中旧 `data-insp-path` 属性；
+3. `insp-path-entry` EntryPlugin；
+4. `src/utils/inspPath.ts` 或等价 runtime；
 5. 旧本地插件目录。
 
-宿主项目已有的其他 plugin-inject 属性（如 `data-name`、`data-observe`）不得删除。
+宿主已有的其他 plugin-inject 属性（如 `data-name`、`data-observe`）必须保留并回归验证。
 
-## 兼容性与边界
+## 测试
 
-1. **React/Preact JSX**：支持简单标识符形式的 Taro 内置组件。
-2. **Vue SFC**：不支持。
-3. **H5**：不承诺。Babel 的 `dataInspect` 是普通 React prop，H5 输出行为与小程序模板不同；README 不再宣传 H5 完整支持。
-4. **小程序平台**：模板/runtimePath 机制属于 Taro mini 共享能力，首要验证微信小程序。
-5. **WXML 属性名**：固定使用全小写 kebab `data-inspect`，避免大小写归一化歧义。
-6. **事件 dataset**：不保证可读，见非目标说明。
-7. **组件别名**：`import { View as TaroView }` 本期不识别。
-8. **自定义组件**：不直接注入；其内部受支持的 Taro 内置组件会注入。
+### 单元测试
 
-## 测试设计
+#### components
 
-### 静态模块一致性测试
+- 组件表全部映射为 `'data-inspect': ''`；
+- View/Text/Image/Button/ScrollView/Swiper 存在；
+- Block/Slot/SlotView/NativeSlot/Script 不存在；
+- `COMPONENT_NAMES` 与 `components` keys 完全一致。
 
-断言：
+#### Babel
 
-- `index.js` 与 `runtime.js` 引用同一个 `components.js`；
-- 组件映射全部为：
+- 白名单组件注入 `dataInspect`；
+- 路径、元素名、1-based 行列准确；
+- 下划线、空格、中文路径保持完整；
+- 路径分隔符统一为 `/`；
+- 已有空字符串/表达式/undefined 属性均不覆盖；
+- Fragment、Block、自定义组件名、member expression、别名名跳过；
+- 同名自定义 View 会注入，作为已知限制锁定行为。
 
-```text
-data-inspect -> i.dataInspect
-```
+### 构建矩阵
 
-- 不存在运行时生成或写入配置文件的逻辑。
+| NODE_ENV | TARO_ENV | enable | 预期 |
+| --- | --- | --- | --- |
+| development | weapp | undefined | 全部接线 |
+| development | weapp | false | 零接线 |
+| production | weapp | undefined | 零接线 |
+| production | weapp | true | 全部接线 |
+| development | h5 | undefined/true | 零接线 |
 
-### Babel 单元测试
-
-覆盖：
-
-1. View/Text/Image 等白名单组件注入 `dataInspect`；
-2. 路径、行号、列号和元素名准确；
-3. 已有 `dataInspect` 不覆盖；
-4. Fragment、Block、自定义组件、member expression 跳过；
-5. 文件名或目录名包含下划线、空格、中文时值保持完整；
-6. Windows 路径使用 `path.relative` 后结果可接受。
+每次使用独立进程和干净输出目录，避免环境变量缓存和旧产物干扰。
 
 ### development 集成构建
 
 断言：
 
-1. 构建成功；
-2. JS 产物中存在 `dataInspect`；
-3. `base.wxml` 中存在 `data-inspect="{{...}}"`；
-4. WXML 绑定最终指向与运行端一致的 alias `pN`；
-5. Inspector 专属 runtime 模块已注入；
-6. Inspector runtime 中调用 `mergeInternalComponents`；
-7. Inspector runtime 中不存在 `modifyHydrateData`；
-8. Inspector runtime 中不存在 pure-view 升级逻辑；
-9. 不存在 `runtime-config.js` 生成和写入代码。
+1. JS 产物存在 `dataInspect`；
+2. base.wxml 存在 `data-inspect="{{i.pN}}"` 或等价直接 alias 绑定，不存在 `i.dataInspect` fallback；
+3. Inspector 专属 runtime 模块已注入；
+4. Inspector runtime 调用 `mergeInternalComponents`；
+5. Inspector runtime 不含 `modifyHydrateData` 和 pure-view 逻辑；
+6. webpack stats 显示 Inspector 和 Taro runtime 使用同一 shared；
+7. Image fixture 的 `src`、`mode`、`lazy-load` 等既有属性值正确，防止 alias 错位被源码属性表面成功掩盖。
 
 ### 微信开发者工具人工验证
 
 1. 页面布局、图片、滚动正常；
-2. 普通 View 有 `data-inspect`；
-3. 无事件纯容器 View 也有 `data-inspect`；
-4. Text/Image/Button/ScrollView/Swiper 属性值正确；
-5. 属性值为正确源码路径；
-6. 无空属性、属性错位或明显卡顿；
-7. 不以 `dataset.inspect` 是否存在作为验收条件。
+2. 普通 View 有非空 `data-inspect`；
+3. 无事件纯容器 View 有非空 `data-inspect`；
+4. Text/Image/Button/ScrollView/Swiper 值正确；
+5. 属性值对应正确源码位置；
+6. 不以 `dataset.inspect` 为验收条件；
+7. 第三方或未经过 Babel 的模板节点允许出现空 `data-inspect`。
 
-### production 集成构建
+### production 默认配置
 
-断言：
+新实现零命中：
 
-- `dataInspect` 零命中；
-- `data-inspect` 零命中；
-- Inspector 专属 runtime 模块未注入；
-- app.js/app.json 入口结构正常；
-- 宿主已有 plugin-inject 等其他 runtime 正常存在，不应被误判为 Inspector 残留。
+- `dataInspect`；
+- `data-inspect`；
+- Inspector 专属 runtime 模块 ID。
 
-## README 变更
+旧实现也必须零命中：
 
-README 更新为：
+- `data-insp-path`；
+- 旧 Babel 插件名/绝对路径；
+- `src/utils/inspPath.ts`；
+- `insp-path-entry`；
+- 旧 Inspector runtime 模块 ID。
 
-- 最终属性名 `data-inspect`；
-- 解释内部使用 `dataInspect` 普通 prop 中转；
-- 删除事件 `dataset.inspect` 读取示例；
-- 删除 `attrName`、`components`、`skipElements` 配置；
-- 删除 hydrate/pure-view 显式补丁说明；
-- 强调 `mergeComponents + mergeInternalComponents` 必须双侧同步；
-- 删除 H5 完整支持声明；
-- 明确仅提供 WXML 面板源码定位，不提供 IDE 打开交互。
+同时回归宿主已有 `data-name`、`data-observe` 等业务 plugin-inject 属性仍正常。
+
+不能用通用 `mergeInternalComponents` 字符串是否存在作为 Inspector 残留判断，因为宿主的 `@tarojs/plugin-inject` runtime 也会合法调用该函数。
+
+### npm 包测试
+
+运行：
+
+```bash
+npm pack --dry-run
+```
+
+断言 tarball：
+
+- 包含 `index.js`、`babel-plugin.js`、`runtime.js`、`components.js`；
+- 不包含 `runtime-config.js`；
+- 从解包后的产物可执行 `require('taro-code-inspector')`；
+- package description 和 README 不再宣传旧属性名、dataset、H5 或 IDE 打开能力。
+
+## README 更新
+
+README 只宣传：
+
+- 一行 Taro plugin 接入；
+- WXML 面板显示 `data-inspect`；
+- 内部通过普通 prop `dataInspect` 中转；
+- 默认 development + weapp 生效；
+- 编译端/运行端属性表必须同步；
+- 当前支持 Taro 3.6.x React/webpack5 微信小程序。
+
+删除：
+
+- `dataset.inspect` 示例；
+- `attrName`、`components`、`skipElements`；
+- H5 完整支持；
+- hydrate/pure-view 补丁说明；
+- IDE/长按/hover/本地服务相关描述。
 
 ## 成功标准
 
-满足以下条件即完成：
-
-1. 用户仅在 Taro config 中注册一个插件；
-2. 微信开发者工具 WXML 面板显示 `data-inspect="路径:行:列:元素名"`；
-3. 无 IDE、服务、长按和 hover 代码；
-4. 无 `modifyHydrateData` 和 pure-view 修复代码；
-5. 编译端/运行端使用同一个静态组件属性表；
-6. 页面布局、图片加载和滚动无回归；
-7. production 构建零残留。
+1. 用户只注册一个 Taro plugin；
+2. WXML 面板显示 `data-inspect="路径:行:列:元素名"`；
+3. 无 IDE、服务、长按、hover、事件 dataset 功能；
+4. 无 `modifyHydrateData` 和 pure-view 补丁；
+5. 编译端/运行端使用相同静态补丁规则且解析到同一 shared；
+6. 页面布局、图片加载、滚动无回归；
+7. 默认 production 构建新旧实现均零残留；
+8. npm tarball 包含完整运行文件。
