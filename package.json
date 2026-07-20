@@ -1,20 +1,17 @@
 {
-  "name": "taro-code-inspector",
+  "name": "taro-source-inspector",
   "version": "0.1.0",
   "description": "Taro 3.6.29 微信小程序源码定位插件：将 JSX dataInspect 映射到 WXML data-inspect",
-  "main": "index.js",
+  "main": "src/index.js",
   "scripts": {
     "test": "node --test"
   },
   "files": [
-    "index.js",
-    "babel-plugin.js",
-    "runtime.js",
-    "components.js"
+    "src"
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/youmengme/taro-code-inspector.git"
+    "url": "git+https://github.com/youmengme/taro-code-inspector.git"
   },
   "keywords": [
     "taro",

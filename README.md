@@ -1,4 +1,4 @@
-# taro-code-inspector
+# taro-source-inspector
 
 面向 Taro 3.6.29 微信小程序的源码定位插件。它在编译期为 Taro 物理组件注入普通 JSX prop：
 
@@ -15,7 +15,7 @@
 ## 安装
 
 ```bash
-pnpm add -D taro-code-inspector
+pnpm add -D taro-source-inspector
 ```
 
 ## 使用
@@ -23,7 +23,7 @@ pnpm add -D taro-code-inspector
 ```js
 // config/index.js
 const config = {
-  plugins: ['taro-code-inspector'],
+  plugins: ['taro-source-inspector'],
 }
 ```
 
@@ -31,7 +31,7 @@ const config = {
 
 ```js
 plugins: [
-  ['taro-code-inspector', { enable: true }],
+  ['taro-source-inspector', { enable: true }],
 ]
 ```
 
